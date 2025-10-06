@@ -1,0 +1,22 @@
+---
+# Common Lisp Development Environment Variables
+
+# Quicklisp installer URL
+quicklisp_url: "https://beta.quicklisp.org/quicklisp.lisp"
+
+# Common Lisp libraries to install
+cl_libraries:
+  - bordeaux-threads
+  - usocket
+  - cl-json
+  - flexi-streams
+
+# Additional libraries (uncomment to install)
+# additional_libraries:
+#   - alexandria
+#   - split-sequence
+#   - cl-ppcre
+#   - drakma
+#   - hunchentoot
+#   - cl-who
+#   - parenscript

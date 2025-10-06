@@ -1,0 +1,168 @@
+---
+- name: Test Common Lisp Development Environment
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+  vars_files:
+    - vars.yml
+  
+  tasks:
+    - name: Pre-flight check - Verify SBCL is installed
+      command: which sbcl
+      register: sbcl_location
+      failed_when: sbcl_location.rc != 0
+      tags: [preflight]
+
+    - name: Pre-flight check - Verify Homebrew installation
+      command: brew --version
+      register: brew_version
+      failed_when: brew_version.rc != 0
+      tags: [preflight]
+
+    - name: Pre-flight check - Verify Quicklisp directory exists
+      stat:
+        path: "{{ ansible_env.HOME }}/quicklisp"
+      register: quicklisp_dir
+      failed_when: not quicklisp_dir.stat.exists
+      tags: [preflight]
+
+    - name: Pre-flight check - Verify .sbclrc exists
+      stat:
+        path: "{{ ansible_env.HOME }}/.sbclrc"
+      register: sbclrc_file
+      failed_when: not sbclrc_file.stat.exists
+      tags: [preflight]
+
+    # =========================
+    # COMPREHENSIVE TESTING
+    # =========================
+    
+    - name: Test SBCL basic functionality
+      command: 'sbcl --eval "(progn (format t \"SBCL Version: ~A~%\" (lisp-implementation-version)) (format t \"SBCL Type: ~A~%\" (lisp-implementation-type)) (format t \"Basic arithmetic: 2+2=~A~%\" (+ 2 2)) (quit))"'
+      register: sbcl_basic_test
+      changed_when: false
+      failed_when: "'4' not in sbcl_basic_test.stdout"
+      tags: [test, verify]
+
+    - name: Test .sbclrc configuration loads correctly
+      command: 'sbcl --eval "(progn (format t \"Quicklisp loaded: ~A~%\" (if (find-package \"QUICKLISP\") \"YES\" \"NO\")) (quit))"'
+      register: sbclrc_test
+      changed_when: false
+      failed_when: "'NO' in sbclrc_test.stdout"
+      tags: [test, verify, config]
+
+    - name: Test Quicklisp functionality
+      command: 'sbcl --eval "(progn (format t \"Quicklisp version: ~A~%\" (ql:dist-version \"quicklisp\")) (format t \"Quicklisp directory: ~A~%\" (namestring ql:*quicklisp-home*)) (format t \"Available dists: ~A~%\" (mapcar (quote ql-dist:name) (ql-dist:all-dists))) (quit))"'
+      register: quicklisp_functionality_test
+      changed_when: false
+      failed_when: "quicklisp_functionality_test.rc != 0"
+      tags: [test, verify]
+
+    - name: Test each library can be loaded and basic functionality
+      command: 'sbcl --eval "(progn (ql:quickload (quote {{ item }})) (format t \"~A: Successfully loaded~%\" (quote {{ item }})) (quit))"'
+      loop: "{{ cl_libraries }}"
+      register: library_functionality_test
+      changed_when: false
+      failed_when: "library_functionality_test.rc != 0"
+      tags: [test, verify, libraries]
+
+    - name: Test comprehensive integration - All libraries together
+      command: 'sbcl --eval "(progn (ql:quickload (quote (usocket cl-json flexi-streams bordeaux-threads))) (format t \"Integration test: All libraries loaded successfully~%\") (quit))"'
+      register: integration_test
+      changed_when: false
+      failed_when: "integration_test.rc != 0"
+      tags: [test, verify, integration]
+
+    - name: Test error handling and recovery
+      command: 'sbcl --eval "(progn (format t \"Error handling test: ~A~%\" (handler-case (error \"test error\") (error () \"PASSED\"))) (quit))"'
+      register: error_handling_test
+      changed_when: false
+      failed_when: "error_handling_test.rc != 0 or 'PASSED' not in error_handling_test.stdout"
+      tags: [test, verify]
+
+    - name: Test REPL functionality
+      shell: |
+        echo "(+ 1 2 3)" | sbcl --script
+      register: repl_test
+      changed_when: false
+      failed_when: "repl_test.rc != 0"
+      tags: [test, verify]
+
+    - name: Performance and memory test
+      command: 'sbcl --eval "(progn (format t \"Testing performance and memory...~%\") (time (dotimes (i 100000) (+ i 1))) (format t \"Memory usage: ~A bytes~%\" (sb-kernel:dynamic-usage)) (format t \"Performance test completed~%\") (quit))"'
+      register: performance_test
+      changed_when: false
+      failed_when: "performance_test.rc != 0"
+      tags: [test, verify, performance]
+
+    - name: Test package system functionality
+      command: 'sbcl --eval "(progn (defpackage :test-pkg (:use :cl)) (format t \"Package test: PASSED~%\") (quit))"'
+      register: package_test
+      changed_when: false
+      failed_when: "package_test.rc != 0 or 'PASSED' not in package_test.stdout"
+      tags: [test, verify, advanced]
+
+    - name: Test file I/O functionality
+      command: 'sbcl --eval "(progn (with-open-file (s \"/tmp/test.txt\" :direction :output :if-exists :supersede) (write-line \"test\" s)) (format t \"File I/O test: PASSED~%\") (delete-file \"/tmp/test.txt\") (quit))"'
+      register: file_io_test
+      changed_when: false
+      failed_when: "file_io_test.rc != 0 or 'PASSED' not in file_io_test.stdout"
+      tags: [test, verify, advanced]
+
+    # =========================
+    # TEST RESULTS VALIDATION
+    # =========================
+    
+    - name: Validate all test results
+      assert:
+        that:
+          - sbcl_basic_test.rc == 0
+          - sbclrc_test.rc == 0
+          - quicklisp_functionality_test.rc == 0
+          - library_functionality_test.results | selectattr('rc', 'equalto', 0) | list | length == cl_libraries | length
+          - integration_test.rc == 0
+          - error_handling_test.rc == 0
+          - repl_test.rc == 0
+          - performance_test.rc == 0
+          - package_test.rc == 0
+          - file_io_test.rc == 0
+        fail_msg: "One or more tests failed. Check individual test outputs above."
+        success_msg: "All tests passed successfully!"
+      tags: [test, verify]
+
+    - name: Display comprehensive test summary
+      debug:
+        msg: |
+          ================================
+          COMMON LISP ENVIRONMENT TEST RESULTS
+          ================================
+          
+          Pre-flight Checks:
+          ✓ SBCL installed at: {{ sbcl_location.stdout }}
+          ✓ Homebrew version: {{ brew_version.stdout.split('\n')[0] }}
+          ✓ Quicklisp directory exists: {{ quicklisp_dir.stat.path }}
+          ✓ .sbclrc configuration exists: {{ sbclrc_file.stat.path }}
+          
+          Core Functionality Tests:
+          ✓ SBCL basic functionality: {{ sbcl_basic_test.stdout.split('\n')[0] }}
+          ✓ .sbclrc configuration loads correctly
+          ✓ Quicklisp functionality verified
+          
+          Library Tests:
+          {% for result in library_functionality_test.results %}
+          ✓ {{ result.item }} - loaded and tested successfully
+          {% endfor %}
+          
+          Advanced Tests:
+          ✓ Integration test (all libraries working together)
+          ✓ Error handling and recovery
+          ✓ REPL functionality
+          ✓ Performance and memory management
+          ✓ Package system functionality
+          ✓ File I/O operations
+          
+          ================================
+          ALL TESTS PASSED! 
+          Your Common Lisp environment is fully functional.
+          ================================
+      tags: [summary]

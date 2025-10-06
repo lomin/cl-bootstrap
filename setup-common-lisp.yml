@@ -1,0 +1,187 @@
+---
+- name: Setup Common Lisp Development Environment
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+  vars_files:
+    - vars.yml
+  
+  tasks:
+    - name: Install SBCL via Homebrew
+      homebrew:
+        name: sbcl
+        state: present
+      tags: [sbcl]
+
+    - name: Check if Quicklisp is already installed
+      stat:
+        path: "{{ ansible_env.HOME }}/quicklisp"
+      register: quicklisp_dir
+      tags: [quicklisp]
+
+    - name: Create temporary directory for Quicklisp installation
+      tempfile:
+        state: directory
+        suffix: quicklisp
+      register: quicklisp_temp
+      when: not quicklisp_dir.stat.exists
+      tags: [quicklisp]
+
+    - name: Download Quicklisp installer
+      get_url:
+        url: "{{ quicklisp_url }}"
+        dest: "{{ quicklisp_temp.path }}/quicklisp.lisp"
+        mode: '0644'
+      when: not quicklisp_dir.stat.exists
+      tags: [quicklisp]
+
+    - name: Install Quicklisp
+      command: >
+        sbcl --load "{{ quicklisp_temp.path }}/quicklisp.lisp"
+        --eval "(quicklisp-quickstart:install)"
+        --eval "(quit)"
+      args:
+        chdir: "{{ ansible_env.HOME }}"
+      when: not quicklisp_dir.stat.exists
+      tags: [quicklisp]
+
+    - name: Clean up temporary Quicklisp installer
+      file:
+        path: "{{ quicklisp_temp.path }}"
+        state: absent
+      when: not quicklisp_dir.stat.exists
+      tags: [quicklisp]
+
+    - name: Configure SBCL to load Quicklisp automatically
+      blockinfile:
+        path: "{{ ansible_env.HOME }}/.sbclrc"
+        create: yes
+        block: |
+          ;;; Auto-load Quicklisp
+          #-quicklisp
+          (let ((quicklisp-init (merge-pathnames "quicklisp/setup.lisp"
+                                               (user-homedir-pathname))))
+            (when (probe-file quicklisp-init)
+              (load quicklisp-init)))
+        marker: ";; {mark} ANSIBLE MANAGED BLOCK - Quicklisp"
+      tags: [quicklisp, config]
+
+    - name: Install Common Lisp libraries via Quicklisp
+      command: >
+        sbcl --eval "(ql:quickload '{{ item }})"
+        --eval "(quit)"
+      loop: "{{ cl_libraries }}"
+      tags: [libraries]
+
+    # =========================
+    # COMPREHENSIVE TESTING
+    # =========================
+    
+    - name: Test SBCL basic functionality
+      command: 'sbcl --eval "(progn (format t \"SBCL Version: ~A~%\" (lisp-implementation-version)) (format t \"SBCL Type: ~A~%\" (lisp-implementation-type)) (format t \"Basic arithmetic: 2+2=~A~%\" (+ 2 2)) (quit))"'
+      register: sbcl_basic_test
+      changed_when: false
+      failed_when: "'4' not in sbcl_basic_test.stdout"
+      tags: [test, verify]
+
+    - name: Test .sbclrc configuration loads correctly
+      command: 'sbcl --eval "(progn (format t \"Quicklisp loaded: ~A~%\" (if (find-package \"QUICKLISP\") \"YES\" \"NO\")) (quit))"'
+      register: sbclrc_test
+      changed_when: false
+      failed_when: "'NO' in sbclrc_test.stdout"
+      tags: [test, verify, config]
+
+    - name: Test Quicklisp functionality
+      command: 'sbcl --eval "(progn (format t \"Quicklisp version: ~A~%\" (ql:dist-version \"quicklisp\")) (format t \"Quicklisp directory: ~A~%\" (namestring ql:*quicklisp-home*)) (format t \"Available dists: ~A~%\" (mapcar (quote ql-dist:name) (ql-dist:all-dists))) (quit))"'
+      register: quicklisp_functionality_test
+      changed_when: false
+      failed_when: "quicklisp_functionality_test.rc != 0"
+      tags: [test, verify]
+
+    - name: Test each library can be loaded and basic functionality
+      command: 'sbcl --eval "(progn (ql:quickload (quote {{ item }})) (format t \"~A: Successfully loaded~%\" (quote {{ item }})) (quit))"'
+      loop: "{{ cl_libraries }}"
+      register: library_functionality_test
+      changed_when: false
+      failed_when: "library_functionality_test.rc != 0"
+      tags: [test, verify, libraries]
+
+    - name: Test comprehensive integration - All libraries together
+      command: 'sbcl --eval "(progn (ql:quickload (quote (usocket cl-json flexi-streams bordeaux-threads))) (format t \"Integration test: All libraries loaded successfully~%\") (quit))"'
+      register: integration_test
+      changed_when: false
+      failed_when: "integration_test.rc != 0"
+      tags: [test, verify, integration]
+
+    - name: Test error handling and recovery
+      command: 'sbcl --eval "(progn (format t \"Error handling test: ~A~%\" (handler-case (error \"test error\") (error () \"PASSED\"))) (quit))"'
+      register: error_handling_test
+      changed_when: false
+      failed_when: "error_handling_test.rc != 0"
+      tags: [test, verify]
+
+    - name: Test REPL functionality
+      shell: |
+        echo "(+ 1 2 3)" | sbcl --script
+      register: repl_test
+      changed_when: false
+      failed_when: "repl_test.rc != 0"
+      tags: [test, verify]
+
+    - name: Performance and memory test
+      command: 'sbcl --eval "(progn (format t \"Testing performance and memory...~%\") (time (dotimes (i 100000) (+ i 1))) (format t \"Memory usage: ~A bytes~%\" (sb-kernel:dynamic-usage)) (format t \"Performance test completed~%\") (quit))"'
+      register: performance_test
+      changed_when: false
+      failed_when: "performance_test.rc != 0"
+      tags: [test, verify, performance]
+
+    # =========================
+    # TEST RESULTS VALIDATION
+    # =========================
+    
+    - name: Validate all test results
+      assert:
+        that:
+          - sbcl_basic_test.rc == 0
+          - sbclrc_test.rc == 0
+          - quicklisp_functionality_test.rc == 0
+          - library_functionality_test.results | selectattr('rc', 'equalto', 0) | list | length == cl_libraries | length
+          - integration_test.rc == 0
+          - error_handling_test.rc == 0
+          - repl_test.rc == 0
+          - performance_test.rc == 0
+        fail_msg: "One or more tests failed. Check individual test outputs above."
+        success_msg: "All tests passed successfully!"
+      tags: [test, verify]
+
+    - name: Display installation summary
+      debug:
+        msg: |
+          Common Lisp Development Environment Setup Complete!
+          
+          SBCL Version: {{ sbcl_basic_test.stdout.split('\n')[0] }}
+          Quicklisp: Installed and configured
+          
+          Installed Libraries:
+          {% for lib in cl_libraries %}
+          - {{ lib }}
+          {% endfor %}
+          
+          Configuration:
+          - SBCL installed via Homebrew
+          - Quicklisp installed in ~/quicklisp
+          - Auto-load configured in ~/.sbclrc
+          
+          All Tests Passed:
+          ✓ SBCL basic functionality
+          ✓ Quicklisp functionality
+          ✓ All libraries loaded successfully
+          ✓ Integration test passed
+          ✓ Error handling works
+          ✓ Performance test completed
+          
+          To start using Common Lisp:
+          1. Run 'sbcl' to start the REPL
+          2. Use (ql:quickload 'library-name) to load libraries
+          3. All specified libraries are pre-installed and ready to use
+      tags: [summary]

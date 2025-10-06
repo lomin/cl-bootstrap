@@ -1,0 +1,315 @@
+---
+- name: Create New Common Lisp Project
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+  
+  vars_prompt:
+    - name: parent_directory
+      prompt: "Enter the parent directory for the project (e.g., /home/user/projects or ~/dev)"
+      private: false
+    
+    - name: project_name
+      prompt: "Enter the project name (kebab-case, e.g., my-awesome-project)"
+      private: false
+    
+    - name: package_name
+      prompt: "Enter the main package name (uppercase with hyphens, e.g., MY-AWESOME-PROJECT)"
+      private: false
+  
+  vars:
+    expanded_parent_dir: "{{ parent_directory | expanduser }}"
+    project_dir: "{{ expanded_parent_dir }}/{{ project_name }}"
+    
+  tasks:
+    - name: Validate parent directory exists
+      stat:
+        path: "{{ expanded_parent_dir }}"
+      register: parent_dir_stat
+    
+    - name: Fail if parent directory doesn't exist
+      fail:
+        msg: "Parent directory {{ expanded_parent_dir }} does not exist"
+      when: not parent_dir_stat.stat.exists or not parent_dir_stat.stat.isdir
+    
+    - name: Validate project name format
+      fail:
+        msg: "Project name must be in kebab-case (lowercase with hyphens)"
+      when: (project_name | regex_search('[A-Z_]')) != none or (project_name | regex_search('^[^a-z]')) != none or (project_name | regex_search('[^a-z0-9-]')) != none
+    
+    - name: Validate package name format
+      fail:
+        msg: "Package name should be uppercase with hyphens"
+      when: (package_name | regex_search('[a-z]')) != none or (package_name | regex_search('[^A-Z0-9-]')) != none
+    
+    - name: Check if project directory already exists
+      stat:
+        path: "{{ project_dir }}"
+      register: project_exists
+    
+    - name: Fail if project already exists
+      fail:
+        msg: "Project {{ project_name }} already exists at {{ project_dir }}"
+      when: project_exists.stat.exists
+    
+    - name: Create project directory structure
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ project_dir }}"
+        - "{{ project_dir }}/src"
+        - "{{ project_dir }}/tests"
+    
+    - name: Create main ASDF system definition file
+      copy:
+        dest: "{{ project_dir }}/{{ project_name }}.asd"
+        content: |
+          ;;;; {{ project_name }}.asd
+
+          (asdf:defsystem #:{{ project_name }}
+            :description "{{ project_name }} - A Common Lisp project"
+            :author "Your Name <your.email@example.com>"
+            :license  "MIT"
+            :version "0.0.1"
+            :serial t
+            :components ((:module "src"
+                          :components
+                          ((:file "package")
+                           (:file "main"))))
+            :in-order-to ((test-op (test-op "{{ project_name }}/tests"))))
+
+          (asdf:defsystem #:{{ project_name }}/tests
+            :description "Test system for {{ project_name }}"
+            :author "Your Name <your.email@example.com>"
+            :license "MIT"
+            :depends-on (#:{{ project_name }}
+                         #:fiveam)
+            :serial t
+            :components ((:module "tests"
+                          :components
+                          ((:file "package")
+                           (:file "main"))))
+            :perform (test-op (op c) (symbol-call :fiveam :run!)))
+        mode: '0644'
+    
+    - name: Create main package definition
+      copy:
+        dest: "{{ project_dir }}/src/package.lisp"
+        content: |
+          ;;;; package.lisp
+
+          (defpackage #:{{ package_name }}
+            (:use #:cl)
+            (:export #:main
+                     #:hello-world))
+        mode: '0644'
+    
+    - name: Create main source file
+      copy:
+        dest: "{{ project_dir }}/src/main.lisp"
+        content: |
+          ;;;; main.lisp
+
+          (in-package #:{{ package_name }})
+
+          (defun hello-world ()
+            "Returns a friendly greeting."
+            "Hello, World!")
+
+          (defun main ()
+            "Main entry point for the application."
+            (format t "~A~%" (hello-world))
+            (finish-output))
+        mode: '0644'
+    
+    - name: Create test package definition
+      copy:
+        dest: "{{ project_dir }}/tests/package.lisp"
+        content: |
+          ;;;; tests/package.lisp
+
+          (defpackage #:{{ package_name }}-tests
+            (:use #:cl #:{{ package_name }} #:fiveam)
+            (:export #:all-tests))
+        mode: '0644'
+    
+    - name: Create main test file
+      copy:
+        dest: "{{ project_dir }}/tests/main.lisp"
+        content: |
+          ;;;; tests/main.lisp
+
+          (in-package #:{{ package_name }}-tests)
+
+          (def-suite all-tests
+            :description "Master test suite for {{ package_name }}")
+
+          (in-suite all-tests)
+
+          (test hello-world-test
+            "Test the hello-world function"
+            (is (stringp ({{ package_name }}:hello-world)))
+            (is (string= "Hello, World!" ({{ package_name }}:hello-world))))
+
+          (test main-test
+            "Test that main function doesn't error"
+            (finishes ({{ package_name }}:main)))
+
+          ;; Run tests when loading this file directly
+          (run! 'all-tests)
+        mode: '0644'
+    
+    - name: Create Makefile
+      copy:
+        dest: "{{ project_dir }}/Makefile"
+        content: |
+          # Makefile for {{ project_name }}
+
+          LISP = sbcl
+          PROJECT_NAME = {{ project_name }}
+          BINARY_NAME = {{ project_name }}
+
+          .PHONY: all test standalone clean
+
+          all: test
+
+          test:
+          	@echo "Running tests for $(PROJECT_NAME)..."
+          	$(LISP) --eval "(progn (ql:quickload :$(PROJECT_NAME)/tests) (quit))"
+
+          standalone:
+          	@echo "Building standalone binary for $(PROJECT_NAME)..."
+          	$(LISP) --eval "(progn (ql:quickload :$(PROJECT_NAME)) (sb-ext:save-lisp-and-die \"$(BINARY_NAME)\" :toplevel (quote {{ package_name | lower | replace('-', '-') }}:main) :executable t))"
+          	@echo "Standalone binary created: $(BINARY_NAME)"
+
+          clean:
+          	@echo "Cleaning up..."
+          	rm -f $(BINARY_NAME)
+          	rm -rf *.fasl
+          	find . -name "*.fasl" -delete
+
+          help:
+          	@echo "Available targets:"
+          	@echo "  test       - Run all tests using FiveAM"
+          	@echo "  standalone - Build standalone executable"
+          	@echo "  clean      - Remove built files"
+          	@echo "  help       - Show this help message"
+        mode: '0644'
+    
+    - name: Create symlink in Quicklisp local-projects directory
+      file:
+        src: "{{ project_dir }}"
+        dest: "{{ ansible_env.HOME }}/quicklisp/local-projects/{{ project_name }}"
+        state: link
+        force: true
+    
+    - name: Create README file
+      copy:
+        dest: "{{ project_dir }}/README.md"
+        content: |
+          # {{ project_name }}
+
+          A Common Lisp project created with the cl-bootstrap Ansible script.
+
+          ## Project Structure
+
+          ```
+          {{ project_name }}/
+          ├── {{ project_name }}.asd     # ASDF system definition
+          ├── src/
+          │   ├── package.lisp           # Package definitions
+          │   └── main.lisp             # Main source code
+          ├── tests/
+          │   ├── package.lisp          # Test package definitions
+          │   └── main.lisp             # Test suite using FiveAM
+          ├── Makefile                  # Build automation
+          └── README.md                 # This file
+          ```
+
+          ## Usage
+
+          ### Running Tests
+
+          ```bash
+          make test
+          ```
+
+          ### Building Standalone Binary
+
+          ```bash
+          make standalone
+          ```
+
+          This creates an executable named `{{ project_name }}` that you can run directly:
+
+          ```bash
+          ./{{ project_name }}
+          ```
+
+          ### Development
+
+          To work with the project in a REPL:
+
+          ```lisp
+          (ql:quickload :{{ project_name }})
+          (in-package :{{ package_name }})
+          (hello-world)
+          ```
+
+          ### Running Tests in REPL
+
+          ```lisp
+          (ql:quickload :{{ project_name }}/tests)
+          (fiveam:run! '{{ package_name }}-tests:all-tests)
+          ```
+
+          ## Dependencies
+
+          - **FiveAM**: Testing framework
+          - **ASDF**: Build system
+          - **Quicklisp**: Package manager
+
+          ## License
+
+          MIT License
+        mode: '0644'
+    
+    - name: Display project creation summary
+      debug:
+        msg: |
+          ✓ Common Lisp Project Created Successfully!
+          
+          Project: {{ project_name }}
+          Package: {{ package_name }}
+          Location: {{ project_dir }}
+          Quicklisp Link: ~/quicklisp/local-projects/{{ project_name }} → {{ project_dir }}
+          
+          Structure Created:
+          ├── {{ project_name }}.asd (ASDF system definition)
+          ├── src/
+          │   ├── package.lisp (package definitions)
+          │   └── main.lisp (main source code)
+          ├── tests/
+          │   ├── package.lisp (test package)
+          │   └── main.lisp (FiveAM test suite)
+          ├── Makefile (build automation)
+          └── README.md (documentation)
+          
+          Available Commands:
+          • make test      - Run FiveAM tests
+          • make standalone - Build executable binary
+          • make clean     - Clean build artifacts
+          
+          Quicklisp Integration:
+          • (ql:quickload :{{ project_name }}) - Load the project
+          • (ql:quickload :{{ project_name }}/tests) - Load tests
+          
+          To get started:
+          1. cd {{ project_dir }}
+          2. make test
+          3. sbcl --eval "(ql:quickload :{{ project_name }})"
+          4. make standalone && ./{{ project_name }}
+          
+          The project is ready for development!
